@@ -101,8 +101,8 @@ function writeAuditLog(
         ':entity_type'    => $entityType,
         ':entity_id'      => $entityId,
         ':action'         => $action,
-        ':old_value_json' => $oldValue !== null ? json_encode($oldValue, JSON_UNESCAPED_UNICODE) : null,
-        ':new_value_json' => $newValue !== null ? json_encode($newValue, JSON_UNESCAPED_UNICODE) : null,
+        ':old_value_json' => $oldValue !== null ? json_encode($oldValue, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null,
+        ':new_value_json' => $newValue !== null ? json_encode($newValue, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null,
         ':reason'         => $cleanReason,
     ]);
 }

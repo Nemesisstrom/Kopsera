@@ -45,43 +45,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Status Koperasi Primer Anda belum terverifikasi untuk mengklaim tiket.');
             }
 
-            // 2. Kunci baris Demand Ticket
+            // 2. Kunci baris Demand Ticket & validasi Sekunder kontrak
             $tStmt = $db->prepare("
                 SELECT
                     dt.*,
-                    c.primer_id AS contract_primer_id,
                     c.sekunder_id,
                     c.product_id,
                     c.selected_grade,
                     c.status AS contract_status,
-                    p.type AS primer_type,
-                    p.verification_status AS primer_verification_status,
-                    p.parent_sekunder_id
+                    s.type AS sekunder_type,
+                    s.verification_status AS sekunder_verification_status
                 FROM demand_tickets dt
                 INNER JOIN contracts c ON c.id = dt.contract_id
-                LEFT JOIN cooperatives p ON p.id = c.primer_id
+                LEFT JOIN cooperatives s ON s.id = c.sekunder_id
                 WHERE dt.id = :tid
                 FOR UPDATE
             ");
             $tStmt->execute([':tid' => $ticketId]);
             $ticket = $tStmt->fetch();
 
-            if (
-                !$ticket
-                || (int) $ticket['primer_id'] !== $primerId
-                || (int) $ticket['primer_id'] !== (int) $ticket['contract_primer_id']
-            ) {
-                throw new RuntimeException('Tiket kontrak ini bukan ditujukan kepada koperasi Anda.');
-            }
-            if (($ticket['primer_type'] ?? '') !== 'PRIMER' || ($ticket['primer_verification_status'] ?? '') !== 'VERIFIED') {
-                throw new RuntimeException('Primer pada kontrak tidak bertipe PRIMER atau belum terverifikasi.');
+            if (!$ticket) {
+                throw new RuntimeException('Tiket permintaan tidak ditemukan.');
             }
             if (
                 (int) ($ticket['sekunder_id'] ?? 0) <= 0
-                || (int) ($ticket['parent_sekunder_id'] ?? 0) <= 0
-                || (int) $ticket['sekunder_id'] !== (int) $ticket['parent_sekunder_id']
+                || ($ticket['sekunder_type'] ?? '') !== 'SEKUNDER'
+                || ($ticket['sekunder_verification_status'] ?? '') !== 'VERIFIED'
             ) {
-                throw new RuntimeException('Sekunder pada kontrak tidak sesuai dengan Sekunder induk Primer.');
+                throw new RuntimeException('Koperasi Sekunder pada kontrak tiket ini tidak valid atau belum terverifikasi.');
             }
             if (!in_array($ticket['status'], ['OPEN', 'PARTIALLY_ALLOCATED'], true)) {
                 throw new RuntimeException('Tiket permintaan sudah ditutup atau kuotanya telah terpenuhi.');
@@ -128,7 +119,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             // 5. Jika memilih Batch Stok anggota, kunci dan reservasi stoknya
-            // Kebijakan klaim tanpa batch tidak diubah; perubahan memerlukan keputusan terpisah.
             $linkedBatchId = null;
             if ($batchId > 0) {
                 $bStmt = $db->prepare("
@@ -180,7 +170,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $insAlloc->execute([
                 ':lot' => $lotCode,
                 ':tid' => $ticketId,
-                ':pid' => (int) $ticket['primer_id'],
+                ':pid' => $primerId,
                 ':bid' => $linkedBatchId,
                 ':qty' => $claimQty,
             ]);
@@ -283,15 +273,17 @@ $ticketsStmt = $db->prepare("
         ON ppc.product_id = c.product_id
        AND ppc.primer_id = :pid_cap
        AND ppc.is_active = 1
+    INNER JOIN cooperatives s
+        ON s.id = c.sekunder_id
+       AND s.type = 'SEKUNDER'
+       AND s.verification_status = 'VERIFIED'
     WHERE dt.status IN ('OPEN', 'PARTIALLY_ALLOCATED', 'FULLY_ALLOCATED', 'APPROVED_BY_SEKUNDER')
       AND c.status IN ('WAITING_DP', 'ACTIVE', 'PRICE_LOCKED')
-      AND c.primer_id = :pid_contract
     ORDER BY FIELD(dt.status, 'OPEN', 'PARTIALLY_ALLOCATED', 'FULLY_ALLOCATED', 'APPROVED_BY_SEKUNDER'), dt.delivery_date ASC
 ");
 $ticketsStmt->execute([
     ':pid_sub' => $primerId,
     ':pid_cap' => $primerId,
-    ':pid_contract' => $primerId,
 ]);
 $tickets = $ticketsStmt->fetchAll();
 
@@ -369,462 +361,70 @@ require_once dirname(__DIR__) . '/includes/header.php';
     --kp-text-muted: #6f8075;
   }
 
-  /* Sinkronisasi Shell & Sidebar Dark Green + Clean White */
-  body {
-    background-color: var(--kp-canvas);
-    color: var(--kp-text-main);
-  }
-
-  .sidebar {
-    background: linear-gradient(180deg, var(--kp-forest-900) 0%, var(--kp-forest-950) 100%);
-    border-right: 1px solid rgba(255, 255, 255, 0.08);
-    color: #f4f7f4;
-  }
-
-  .sidebar-brand {
-    background: rgba(255, 255, 255, 0.02);
-    border-bottom-color: rgba(255, 255, 255, 0.08);
-  }
-
-  .brand-mark {
-    background: linear-gradient(135deg, var(--kp-lime) 0%, #7cb832 100%);
-    color: var(--kp-forest-950);
-    box-shadow: 0 4px 12px rgba(184, 220, 114, 0.25);
-  }
-
+  body { background-color: var(--kp-canvas); color: var(--kp-text-main); }
+  .sidebar { background: linear-gradient(180deg, var(--kp-forest-900) 0%, var(--kp-forest-950) 100%); border-right: 1px solid rgba(255, 255, 255, 0.08); color: #f4f7f4; }
+  .sidebar-brand { background: rgba(255, 255, 255, 0.02); border-bottom-color: rgba(255, 255, 255, 0.08); }
+  .brand-mark { background: linear-gradient(135deg, var(--kp-lime) 0%, #7cb832 100%); color: var(--kp-forest-950); box-shadow: 0 4px 12px rgba(184, 220, 114, 0.25); }
   .brand-title { color: #ffffff; }
   .brand-sub { color: #96ab9d; }
-
-  .sidebar-role-box {
-    background: rgba(184, 220, 114, 0.09);
-    border-color: rgba(184, 220, 114, 0.24);
-  }
-
-  .sidebar-role-tag {
-    background: var(--kp-lime);
-    color: var(--kp-forest-950);
-  }
-
+  .sidebar-role-box { background: rgba(184, 220, 114, 0.09); border-color: rgba(184, 220, 114, 0.24); }
+  .sidebar-role-tag { background: var(--kp-lime); color: var(--kp-forest-950); }
   .sidebar-entity-name { color: #f3f7f4; }
   .nav-section-label { color: #7d9485; }
-
-  .nav-link {
-    color: #c5d4c9;
-    border-left: 3px solid transparent;
-  }
-
-  .nav-link:hover {
-    background: rgba(255, 255, 255, 0.07);
-    color: #ffffff;
-  }
-
-  .nav-link.active {
-    background: var(--kp-lime-soft);
-    color: var(--kp-lime);
-    border-left-color: var(--kp-lime);
-    box-shadow: none;
-  }
-
-  .sidebar-footer {
-    background: rgba(0, 0, 0, 0.18);
-    border-top-color: rgba(255, 255, 255, 0.08);
-  }
-
-  .sidebar-footer .btn,
-  .sidebar-footer a {
-    background: rgba(255, 255, 255, 0.07);
-    border-color: rgba(255, 255, 255, 0.16);
-    color: #ffffff;
-  }
-
-  .sidebar-footer .btn:hover,
-  .sidebar-footer a:hover {
-    background: rgba(220, 38, 38, 0.22);
-    border-color: rgba(248, 113, 113, 0.45);
-    color: #fecaca;
-  }
-
-  .topbar {
-    background: rgba(255, 255, 255, 0.96);
-    border-bottom-color: var(--kp-border);
-  }
-
-  .page-heading {
-    color: var(--kp-forest-900);
-    font-weight: 800;
-  }
-
-  .user-pill {
-    background: #f1f5f2;
-    border-color: var(--kp-border);
-    color: var(--kp-forest-900);
-    white-space: nowrap;
-  }
-
-  /* Tombol & Badge Anti-Potong */
-  .btn-primary {
-    background: var(--kp-forest-800);
-    border-color: var(--kp-forest-800);
-    color: #ffffff;
-    font-weight: 700;
-    border-radius: 10px;
-    white-space: nowrap;
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    background: var(--kp-forest-900);
-  }
-
-  .btn-secondary {
-    background: #ffffff;
-    border-color: var(--kp-border-strong);
-    color: var(--kp-forest-900);
-    font-weight: 700;
-    border-radius: 10px;
-    white-space: nowrap;
-  }
-
-  .btn-secondary:hover:not(:disabled) {
-    background: #ecf4ee;
-    border-color: var(--kp-forest-800);
-  }
-
-  .badge {
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  /* KPI Strip */
-  .mkt-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 1rem;
-    margin-bottom: 1.3rem;
-  }
-
-  .mkt-kpi-card {
-    background: var(--kp-surface);
-    border: 1px solid var(--kp-border);
-    border-radius: 14px;
-    padding: 1.05rem 1.2rem;
-    box-shadow: 0 3px 12px rgba(15, 29, 20, 0.035);
-    position: relative;
-    overflow: hidden;
-  }
-
-  .mkt-kpi-card::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 3px;
-    background: var(--kp-forest-800);
-  }
-
-  .mkt-kpi-card.is-lime::after {
-    background: var(--kp-lime);
-  }
-
-  .mkt-kpi-label {
-    font-size: 0.74rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--kp-text-muted);
-    margin-bottom: 0.35rem;
-  }
-
-  .mkt-kpi-val {
-    font-size: 1.26rem;
-    font-weight: 800;
-    color: var(--kp-forest-900);
-    line-height: 1.25;
-  }
-
-  .mkt-kpi-sub {
-    font-size: 0.77rem;
-    color: var(--kp-text-sub);
-    margin-top: 0.25rem;
-  }
-
-  /* Shield Banner */
-  .shield-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    flex-wrap: wrap;
-    padding: 0.85rem 1.15rem;
-    border-radius: 14px;
-    margin-bottom: 1.2rem;
-    background: #f1f7f3;
-    border: 1px solid #cde0d3;
-    border-left: 4px solid var(--kp-forest-800);
-    font-size: 0.83rem;
-    color: var(--kp-text-sub);
-    line-height: 1.48;
-  }
-
-  /* Filter Toolbar */
-  .mkt-filter-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-    background: var(--kp-surface);
-    border: 1px solid var(--kp-border);
-    border-radius: 14px;
-    padding: 0.95rem 1.15rem;
-    margin-bottom: 1.25rem;
-    box-shadow: 0 3px 10px rgba(15, 29, 20, 0.03);
-  }
-
-  .mkt-filter-inputs {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    flex-wrap: wrap;
-    flex: 1;
-  }
-
-  .mkt-search-input,
-  .mkt-select {
-    height: 38px;
-    padding: 0 0.85rem;
-    border: 1px solid var(--kp-border-strong);
-    border-radius: 10px;
-    font-family: inherit;
-    font-size: 0.83rem;
-    background: var(--kp-subtle);
-    color: var(--kp-text-main);
-  }
-
-  .mkt-search-input {
-    min-width: 245px;
-    flex: 1;
-    max-width: 360px;
-  }
-
-  .mkt-search-input:focus,
-  .mkt-select:focus {
-    outline: none;
-    background: #ffffff;
-    border-color: var(--kp-forest-800);
-    box-shadow: 0 0 0 3px rgba(22, 43, 30, 0.1);
-  }
-
-  /* Ticket Cards */
-  .mkt-card {
-    background: var(--kp-surface);
-    border: 1px solid var(--kp-border);
-    border-radius: 16px;
-    padding: 1.3rem 1.4rem;
-    margin-bottom: 1.25rem;
-    box-shadow: 0 4px 14px rgba(15, 29, 20, 0.04);
-    transition: border-color 0.16s ease, box-shadow 0.16s ease;
-  }
-
-  .mkt-card:hover {
-    border-color: #bfd1c4;
-    box-shadow: 0 8px 20px rgba(15, 29, 20, 0.065);
-  }
-
-  .mkt-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
-    flex-wrap: wrap;
-    padding-bottom: 0.9rem;
-    border-bottom: 1px solid var(--kp-border);
-  }
-
-  .ticket-code-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.2rem 0.65rem;
-    border-radius: 999px;
-    background: var(--kp-forest-800);
-    color: var(--kp-lime);
-    font-size: 0.74rem;
-    font-weight: 800;
-    letter-spacing: 0.04em;
-    white-space: nowrap;
-  }
-
-  .mkt-title {
-    font-size: 1.02rem;
-    font-weight: 800;
-    color: var(--kp-forest-900);
-    margin-top: 0.4rem;
-  }
-
-  .mkt-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-    gap: 0.85rem;
-    margin: 0.95rem 0;
-    padding: 0.9rem 1rem;
-    background: #f6f9f7;
-    border: 1px solid #e3ece6;
-    border-radius: 12px;
-    font-size: 0.84rem;
-  }
-
-  .mkt-meta-label {
-    color: var(--kp-text-muted);
-    font-size: 0.73rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-    display: block;
-    margin-bottom: 0.2rem;
-  }
-
-  /* Quota Progress Bar */
-  .quota-bar-wrap {
-    margin: 0.75rem 0 0.95rem;
-  }
-
-  .quota-bar-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 0.78rem;
-    color: var(--kp-text-sub);
-    margin-bottom: 0.35rem;
-  }
-
-  .quota-bar-track {
-    height: 8px;
-    width: 100%;
-    border-radius: 999px;
-    background: #e4ece7;
-    overflow: hidden;
-  }
-
-  .quota-bar-fill {
-    height: 100%;
-    background: linear-gradient(90deg, #162b1e 0%, #86b832 100%);
-    border-radius: 999px;
-  }
-
-  /* Forum Diskusi Teknis */
-  .disc-wrap {
-    margin-top: 0.9rem;
-    padding: 0.95rem 1.05rem;
-    background: #f8faf8;
-    border: 1px solid var(--kp-border);
-    border-radius: 12px;
-  }
-
-  .disc-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    margin-bottom: 0.55rem;
-    font-size: 0.81rem;
-    font-weight: 800;
-    color: var(--kp-forest-900);
-  }
-
-  .disc-row {
-    padding: 0.55rem 0;
-    border-bottom: 1px dashed var(--kp-border);
-    font-size: 0.83rem;
-    line-height: 1.48;
-  }
-
-  .disc-row:last-of-type {
-    border-bottom: none;
-  }
-
-  .disc-form {
-    display: flex;
-    gap: 0.55rem;
-    margin-top: 0.65rem;
-  }
-
-  /* Modal Estimate Box */
-  .claim-calc-panel {
-    padding: 0.85rem 1rem;
-    border-radius: 12px;
-    background: #f2f8f4;
-    border: 1px solid #cde0d3;
-    margin-bottom: 1rem;
-    font-size: 0.83rem;
-    color: var(--kp-text-sub);
-  }
-
-  .claim-calc-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  /* Pagination Bar */
-  .kp-pagination-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.85rem;
-    flex-wrap: wrap;
-    padding: 0.85rem 1.15rem;
-    background: var(--kp-surface);
-    border: 1px solid var(--kp-border);
-    border-radius: 14px;
-    margin-top: 0.5rem;
-  }
-
-  .kp-pagination-info {
-    font-size: 0.8rem;
-    color: var(--kp-text-muted);
-  }
-
-  .kp-pagination-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-  }
-
-  .kp-page-btn {
-    min-width: 34px;
-    height: 34px;
-    padding: 0 0.65rem;
-    border-radius: 999px;
-    border: 1px solid var(--kp-border-strong);
-    background: #ffffff;
-    color: var(--kp-text-main);
-    font-family: inherit;
-    font-size: 0.79rem;
-    font-weight: 700;
-    cursor: pointer;
-  }
-
-  .kp-page-btn.active {
-    background: var(--kp-forest-800);
-    color: #ffffff;
-    border-color: var(--kp-forest-800);
-  }
-
-  .kp-page-btn:disabled {
-    opacity: 0.38;
-    cursor: not-allowed;
-  }
-
+  .nav-link { color: #c5d4c9; border-left: 3px solid transparent; }
+  .nav-link:hover { background: rgba(255, 255, 255, 0.07); color: #ffffff; }
+  .nav-link.active { background: var(--kp-lime-soft); color: var(--kp-lime); border-left-color: var(--kp-lime); box-shadow: none; }
+  .sidebar-footer { background: rgba(0, 0, 0, 0.18); border-top-color: rgba(255, 255, 255, 0.08); }
+  .sidebar-footer .btn, .sidebar-footer a { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.16); color: #ffffff; }
+  .sidebar-footer .btn:hover, .sidebar-footer a:hover { background: rgba(220, 38, 38, 0.22); border-color: rgba(248, 113, 113, 0.45); color: #fecaca; }
+  .topbar { background: rgba(255, 255, 255, 0.96); border-bottom-color: var(--kp-border); }
+  .page-heading { color: var(--kp-forest-900); font-weight: 800; }
+  .user-pill { background: #f1f5f2; border-color: var(--kp-border); color: var(--kp-forest-900); white-space: nowrap; }
+  .btn-primary { background: var(--kp-forest-800); border-color: var(--kp-forest-800); color: #ffffff; font-weight: 700; border-radius: 10px; white-space: nowrap; }
+  .btn-primary:hover:not(:disabled) { background: var(--kp-forest-900); }
+  .btn-secondary { background: #ffffff; border-color: var(--kp-border-strong); color: var(--kp-forest-900); font-weight: 700; border-radius: 10px; white-space: nowrap; }
+  .btn-secondary:hover:not(:disabled) { background: #ecf4ee; border-color: var(--kp-forest-800); }
+  .badge { white-space: nowrap; flex-shrink: 0; }
+  .mkt-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1.3rem; }
+  .mkt-kpi-card { background: var(--kp-surface); border: 1px solid var(--kp-border); border-radius: 14px; padding: 1.05rem 1.2rem; box-shadow: 0 3px 12px rgba(15, 29, 20, 0.035); position: relative; overflow: hidden; }
+  .mkt-kpi-card::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--kp-forest-800); }
+  .mkt-kpi-card.is-lime::after { background: var(--kp-lime); }
+  .mkt-kpi-label { font-size: 0.74rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--kp-text-muted); margin-bottom: 0.35rem; }
+  .mkt-kpi-val { font-size: 1.26rem; font-weight: 800; color: var(--kp-forest-900); line-height: 1.25; }
+  .mkt-kpi-sub { font-size: 0.77rem; color: var(--kp-text-sub); margin-top: 0.25rem; }
+  .shield-banner { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 0.85rem 1.15rem; border-radius: 14px; margin-bottom: 1.2rem; background: #f1f7f3; border: 1px solid #cde0d3; border-left: 4px solid var(--kp-forest-800); font-size: 0.83rem; color: var(--kp-text-sub); line-height: 1.48; }
+  .mkt-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; background: var(--kp-surface); border: 1px solid var(--kp-border); border-radius: 14px; padding: 0.95rem 1.15rem; margin-bottom: 1.25rem; box-shadow: 0 3px 10px rgba(15, 29, 20, 0.03); }
+  .mkt-filter-inputs { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; flex: 1; }
+  .mkt-search-input, .mkt-select { height: 38px; padding: 0 0.85rem; border: 1px solid var(--kp-border-strong); border-radius: 10px; font-family: inherit; font-size: 0.83rem; background: var(--kp-subtle); color: var(--kp-text-main); }
+  .mkt-search-input { min-width: 245px; flex: 1; max-width: 360px; }
+  .mkt-search-input:focus, .mkt-select:focus { outline: none; background: #ffffff; border-color: var(--kp-forest-800); box-shadow: 0 0 0 3px rgba(22, 43, 30, 0.1); }
+  .mkt-card { background: var(--kp-surface); border: 1px solid var(--kp-border); border-radius: 16px; padding: 1.3rem 1.4rem; margin-bottom: 1.25rem; box-shadow: 0 4px 14px rgba(15, 29, 20, 0.04); transition: border-color 0.16s ease, box-shadow 0.16s ease; }
+  .mkt-card:hover { border-color: #bfd1c4; box-shadow: 0 8px 20px rgba(15, 29, 20, 0.065); }
+  .mkt-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; padding-bottom: 0.9rem; border-bottom: 1px solid var(--kp-border); }
+  .ticket-code-pill { display: inline-flex; align-items: center; padding: 0.2rem 0.65rem; border-radius: 999px; background: var(--kp-forest-800); color: var(--kp-lime); font-size: 0.74rem; font-weight: 800; letter-spacing: 0.04em; white-space: nowrap; }
+  .mkt-title { font-size: 1.02rem; font-weight: 800; color: var(--kp-forest-900); margin-top: 0.4rem; }
+  .mkt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.85rem; margin: 0.95rem 0; padding: 0.9rem 1rem; background: #f6f9f7; border: 1px solid #e3ece6; border-radius: 12px; font-size: 0.84rem; }
+  .mkt-meta-label { color: var(--kp-text-muted); font-size: 0.73rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; display: block; margin-bottom: 0.2rem; }
+  .quota-bar-wrap { margin: 0.75rem 0 0.95rem; }
+  .quota-bar-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; color: var(--kp-text-sub); margin-bottom: 0.35rem; }
+  .quota-bar-track { height: 8px; width: 100%; border-radius: 999px; background: #e4ece7; overflow: hidden; }
+  .quota-bar-fill { height: 100%; background: linear-gradient(90deg, #162b1e 0%, #86b832 100%); border-radius: 999px; }
+  .disc-wrap { margin-top: 0.9rem; padding: 0.95rem 1.05rem; background: #f8faf8; border: 1px solid var(--kp-border); border-radius: 12px; }
+  .disc-header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.55rem; font-size: 0.81rem; font-weight: 800; color: var(--kp-forest-900); }
+  .disc-row { padding: 0.55rem 0; border-bottom: 1px dashed var(--kp-border); font-size: 0.83rem; line-height: 1.48; }
+  .disc-row:last-of-type { border-bottom: none; }
+  .disc-form { display: flex; gap: 0.55rem; margin-top: 0.65rem; }
+  .claim-calc-panel { padding: 0.85rem 1rem; border-radius: 12px; background: #f2f8f4; border: 1px solid #cde0d3; margin-bottom: 1rem; font-size: 0.83rem; color: var(--kp-text-sub); }
+  .claim-calc-row { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+  .kp-pagination-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.85rem; flex-wrap: wrap; padding: 0.85rem 1.15rem; background: var(--kp-surface); border: 1px solid var(--kp-border); border-radius: 14px; margin-top: 0.5rem; }
+  .kp-pagination-info { font-size: 0.8rem; color: var(--kp-text-muted); }
+  .kp-pagination-controls { display: flex; align-items: center; gap: 0.35rem; }
+  .kp-page-btn { min-width: 34px; height: 34px; padding: 0 0.65rem; border-radius: 999px; border: 1px solid var(--kp-border-strong); background: #ffffff; color: var(--kp-text-main); font-family: inherit; font-size: 0.79rem; font-weight: 700; cursor: pointer; }
+  .kp-page-btn.active { background: var(--kp-forest-800); color: #ffffff; border-color: var(--kp-forest-800); }
+  .kp-page-btn:disabled { opacity: 0.38; cursor: not-allowed; }
   @media (max-width: 640px) {
-    .mkt-search-input,
-    .mkt-select {
-      width: 100%;
-      max-width: none;
-    }
-    .disc-form {
-      flex-direction: column;
-    }
+    .mkt-search-input, .mkt-select { width: 100%; max-width: none; }
+    .disc-form { flex-direction: column; }
   }
 </style>
 
@@ -845,7 +445,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
   </div>
 <?php endif; ?>
 
-<!-- 1. KPI Strip Bursa Tiket -->
 <div class="mkt-kpi-grid">
   <div class="mkt-kpi-card is-lime">
     <div class="mkt-kpi-label">Tiket Terbuka Diklaim</div>
@@ -872,7 +471,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
   </div>
 </div>
 
-<!-- 2. Shield Banner Perlindungan Rantai Pasok -->
 <div class="shield-banner">
   <div>
     <strong>Perlindungan Rantai Pasok Kopsera:</strong> Identitas perusahaan Buyer ditampilkan menggunakan <strong>Kode Anonim</strong>. Seluruh pengiriman dan penagihan dikoordinasikan satu pintu melalui Koperasi Sekunder Kabupaten Garut.
@@ -886,7 +484,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
     Saat ini belum ada tiket permintaan yang sesuai dengan katalog kapabilitas aktif koperasi Anda. Pastikan komoditas usaha Anda sudah aktif di menu <a href="<?= e(BASE_URL . '/primer/capabilities.php') ?>" style="font-weight: 700; text-decoration: underline;">Profil &amp; Kapabilitas</a>.
   </div>
 <?php else: ?>
-  <!-- 3. Filter & Pencarian Bursa -->
   <div class="mkt-filter-bar">
     <div class="mkt-filter-inputs">
       <input type="text" id="mktSearchInput" class="mkt-search-input" placeholder="Cari kode tiket, komoditas, grade, atau kode buyer...">
@@ -917,7 +514,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
         $canClaim = $isVerifiedCoop && in_array($tk['status'], ['OPEN', 'PARTIALLY_ALLOCATED'], true) && $remQty > 0;
         $discs = $discByTicket[$tid] ?? [];
 
-        // Hitung batas maksimal yang bisa diklaim Primer ini
         $effectiveMaxClaim = $remQty;
         if ($hasQuotaPenalty) {
             $maxTwentyPct = round($totalQty * 0.20, 2);
@@ -1000,7 +596,7 @@ require_once dirname(__DIR__) . '/includes/header.php';
           </div>
           <div>
             <span class="mkt-meta-label">Harga Bersih Primer</span>
-            <strong style="color: var(--kp-forest-900);"><?= formatRupiah($tk['primer_unit_price']) ?></strong>
+            <strong style="color: var(--kp-forest-900);"><?= formatRupiah((float) $tk['primer_unit_price']) ?></strong>
             <small style="color: var(--kp-text-muted); display: block;">per <?= e((string) $tk['unit']) ?></small>
           </div>
           <div>
@@ -1057,7 +653,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
   </div>
 <?php endif; ?>
 
-<!-- Modal Klaim Kuota Tiket -->
 <div id="modalClaimQuota" class="modal-backdrop">
   <div class="modal-box" style="max-width: 540px;">
     <div class="modal-header">

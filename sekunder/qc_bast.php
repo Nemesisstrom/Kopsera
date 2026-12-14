@@ -63,11 +63,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 SELECT
                     da.*,
                     dt.id AS ticket_id,
-                    dt.primer_id AS ticket_primer_id,
                     dt.ticket_code,
                     dt.delivery_mode,
                     dt.total_qty AS ticket_total_qty,
-                    c.primer_id AS contract_primer_id,
                     c.sekunder_id AS contract_sekunder_id,
                     dt.primer_unit_price,
                     c.id AS contract_id,
@@ -81,18 +79,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     b.tier AS buyer_tier,
                     b.min_dp_pct,
                     b.top_days,
-                    contract_primer.bank_account_number AS primer_bank_no,
+                    alloc_primer.bank_account_number AS primer_bank_no,
                     contract_sekunder.type AS contract_sekunder_type,
                     contract_sekunder.verification_status AS contract_sekunder_verification_status,
-                    contract_primer.type AS contract_primer_type,
-                    contract_primer.verification_status AS contract_primer_verification_status,
-                    contract_primer.parent_sekunder_id AS contract_primer_parent_sekunder_id
+                    alloc_primer.type AS alloc_primer_type,
+                    alloc_primer.verification_status AS alloc_primer_verification_status
                 FROM demand_allocations da
                 INNER JOIN demand_tickets dt ON da.ticket_id = dt.id
                 INNER JOIN contracts c ON dt.contract_id = c.id
                 INNER JOIN buyers b ON c.buyer_id = b.id
                 INNER JOIN cooperatives contract_sekunder ON c.sekunder_id = contract_sekunder.id
-                INNER JOIN cooperatives contract_primer ON c.primer_id = contract_primer.id
+                INNER JOIN cooperatives alloc_primer ON da.primer_id = alloc_primer.id
                 WHERE da.id = :id
                   AND c.sekunder_id = :sekunder_id
                 FOR UPDATE
@@ -115,13 +112,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             if (
                 (int) $row['primer_id'] <= 0
-                || (int) $row['primer_id'] !== (int) $row['ticket_primer_id']
-                || (int) $row['ticket_primer_id'] !== (int) $row['contract_primer_id']
-                || ($row['contract_primer_type'] ?? '') !== 'PRIMER'
-                || ($row['contract_primer_verification_status'] ?? '') !== 'VERIFIED'
-                || (int) ($row['contract_primer_parent_sekunder_id'] ?? 0) !== $sekunderCoopId
+                || ($row['alloc_primer_type'] ?? '') !== 'PRIMER'
+                || ($row['alloc_primer_verification_status'] ?? '') !== 'VERIFIED'
             ) {
-                throw new RuntimeException('Primer alokasi, tiket, dan kontrak tidak konsisten atau tidak valid.');
+                throw new RuntimeException('Koperasi Primer pada alokasi tidak valid atau belum terverifikasi.');
             }
             if (
                 $row['status'] !== 'DISPATCHED'
@@ -159,17 +153,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     INNER JOIN demand_tickets gate_dt ON gate_dt.id = gate_da.ticket_id
                     INNER JOIN contracts gate_c ON gate_c.id = gate_dt.contract_id
                     INNER JOIN cooperatives gate_sekunder ON gate_sekunder.id = gate_c.sekunder_id
-                    INNER JOIN cooperatives gate_primer ON gate_primer.id = gate_c.primer_id
+                    INNER JOIN cooperatives gate_primer ON gate_primer.id = gate_da.primer_id
                     WHERE q.allocation_id = :aid
                       AND q.stage = 'SEKUNDER_GATE_IN'
                       AND gate_c.sekunder_id = :sekunder_id
-                      AND gate_da.primer_id = gate_dt.primer_id
-                      AND gate_dt.primer_id = gate_c.primer_id
                       AND gate_sekunder.type = 'SEKUNDER'
                       AND gate_sekunder.verification_status = 'VERIFIED'
                       AND gate_primer.type = 'PRIMER'
                       AND gate_primer.verification_status = 'VERIFIED'
-                      AND gate_primer.parent_sekunder_id = gate_c.sekunder_id
                     LIMIT 1
                     FOR UPDATE
                 ");
@@ -262,8 +253,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                           WHERE q.allocation_id = da.id
                             AND q.stage = 'BUYER_FINAL_BAST'
                             AND qc.sekunder_id = :qc_sekunder_id
-                            AND qda.primer_id = qdt.primer_id
-                            AND qdt.primer_id = qc.primer_id
                       )
                 ");
                 $unfinishedStmt->execute([
@@ -333,10 +322,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $linkedInvoiceId = null;
 
                     if ($isFullUpfrontPaid) {
-                        // Seluruh nilai sudah dibayar penuh di muka melalui DOWN_PAYMENT
                         $linkedInvoiceId = (int) $dpInvoice['id'];
                     } else {
-                        // Hitung tagihan pelunasan BAST (FINAL_SETTLEMENT)
                         $billAmount = $buyerGrossVal;
                         if ($row['buyer_tier'] === 'TIER_1_CBD_DP' && $dpInvoice && $minDpPct > 0 && $minDpPct < 100.0) {
                             $billAmount = round($buyerGrossVal * (1 - ($minDpPct / 100)), 2);
@@ -391,7 +378,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     $hasPrimerBank = !empty($row['primer_bank_no']);
                     $primerDisburseStatus = $hasPrimerBank ? 'PENDING_TRANSFER' : 'PENDING_BANK_DATA';
-                    $sekunderDisburseStatus = $isFullUpfrontPaid ? 'ALLOCATED' : 'PENDING_TRANSFER';
+                    // Sesuai ENUM settlement_ledgers.disbursement_status ('PENDING_BANK_DATA','PENDING_TRANSFER','TRANSFERRED')
+                    $sekunderDisburseStatus = 'PENDING_TRANSFER';
 
                     $insLedger = $db->prepare("
                         INSERT INTO settlement_ledgers (
@@ -500,18 +488,14 @@ $qcQueueStmt = $db->prepare("
     INNER JOIN contracts c ON dt.contract_id = c.id
     INNER JOIN buyers b ON c.buyer_id = b.id
     INNER JOIN cooperatives contract_sekunder ON c.sekunder_id = contract_sekunder.id
-    INNER JOIN cooperatives contract_primer ON c.primer_id = contract_primer.id
     INNER JOIN cooperatives coop ON da.primer_id = coop.id
     INNER JOIN products_catalog p ON c.product_id = p.id
     WHERE da.status IN ('DISPATCHED', 'DELIVERED')
       AND c.sekunder_id = :sekunder_id
-      AND da.primer_id = dt.primer_id
-      AND dt.primer_id = c.primer_id
       AND contract_sekunder.type = 'SEKUNDER'
       AND contract_sekunder.verification_status = 'VERIFIED'
-      AND contract_primer.type = 'PRIMER'
-      AND contract_primer.verification_status = 'VERIFIED'
-      AND contract_primer.parent_sekunder_id = c.sekunder_id
+      AND coop.type = 'PRIMER'
+      AND coop.verification_status = 'VERIFIED'
       AND NOT EXISTS (
           SELECT 1
           FROM qc_bast_records q
@@ -521,8 +505,6 @@ $qcQueueStmt = $db->prepare("
           WHERE q.allocation_id = da.id
             AND q.stage = 'BUYER_FINAL_BAST'
             AND qc.sekunder_id = :final_sekunder_id
-            AND qda.primer_id = qdt.primer_id
-            AND qdt.primer_id = qc.primer_id
       )
     ORDER BY dt.delivery_date ASC, da.id ASC
 ");
@@ -552,18 +534,13 @@ $issuedBastsStmt = $db->prepare("
     INNER JOIN contracts c ON dt.contract_id = c.id
     INNER JOIN buyers b ON c.buyer_id = b.id
     INNER JOIN cooperatives contract_sekunder ON c.sekunder_id = contract_sekunder.id
-    INNER JOIN cooperatives contract_primer ON c.primer_id = contract_primer.id
     INNER JOIN cooperatives coop ON da.primer_id = coop.id
     INNER JOIN products_catalog p ON c.product_id = p.id
     INNER JOIN users u ON q.verified_by = u.id
     WHERE c.sekunder_id = :sekunder_id
-      AND da.primer_id = dt.primer_id
-      AND dt.primer_id = c.primer_id
       AND contract_sekunder.type = 'SEKUNDER'
       AND contract_sekunder.verification_status = 'VERIFIED'
-      AND contract_primer.type = 'PRIMER'
-      AND contract_primer.verification_status = 'VERIFIED'
-      AND contract_primer.parent_sekunder_id = c.sekunder_id
+      AND coop.type = 'PRIMER'
     ORDER BY q.verified_at DESC, q.id DESC
     LIMIT 20
 ");
@@ -604,7 +581,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
     --kp-text-muted: #6f8075;
   }
 
-  /* Sinkronisasi Shell & Sidebar Dark Green + Clean White */
   body {
     background-color: var(--kp-canvas);
     color: var(--kp-text-main);
@@ -696,7 +672,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
     white-space: nowrap;
   }
 
-  /* Tombol & Badge Anti-Potong */
   .btn-primary {
     background: var(--kp-forest-800);
     border-color: var(--kp-forest-800);
@@ -729,7 +704,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
     flex-shrink: 0;
   }
 
-  /* KPI Strip */
   .qc-kpi-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
@@ -783,7 +757,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
     margin-top: 0.25rem;
   }
 
-  /* Card & Toolbar */
   .card {
     background: var(--kp-surface);
     border: 1px solid var(--kp-border);
@@ -829,7 +802,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
     box-shadow: 0 0 0 3px rgba(22, 43, 30, 0.1);
   }
 
-  /* Tabel Anti-Potong */
   .table-wrap {
     border: 1px solid var(--kp-border);
     border-radius: 12px;
@@ -915,7 +887,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
     border-color: var(--kp-forest-800);
   }
 
-  /* Box Info & Preview Modal */
   .modal-summary-box {
     background: #f2f8f4;
     border: 1px solid #cde2d3;
@@ -934,7 +905,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
     font-weight: 700;
   }
 
-  /* Pagination Bar (1, 2, 3, dst.) */
   .kp-pagination-bar {
     display: flex;
     align-items: center;

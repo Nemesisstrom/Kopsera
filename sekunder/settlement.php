@@ -44,23 +44,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 SELECT
                     i.*,
                     c.buyer_id,
-                    c.primer_id AS contract_primer_id,
                     c.sekunder_id AS contract_sekunder_id,
                     c.status AS contract_status,
                     b.tier AS buyer_tier,
                     dt.id AS linked_ticket_id,
                     dt.contract_id AS ticket_contract_id,
-                    dt.primer_id AS ticket_primer_id,
                     contract_sekunder.type AS contract_sekunder_type,
-                    contract_sekunder.verification_status AS contract_sekunder_verification_status,
-                    contract_primer.type AS contract_primer_type,
-                    contract_primer.verification_status AS contract_primer_verification_status,
-                    contract_primer.parent_sekunder_id AS contract_primer_parent_sekunder_id
+                    contract_sekunder.verification_status AS contract_sekunder_verification_status
                 FROM invoices i
                 INNER JOIN contracts c ON i.contract_id = c.id
                 INNER JOIN buyers b ON c.buyer_id = b.id
                 INNER JOIN cooperatives contract_sekunder ON contract_sekunder.id = c.sekunder_id
-                LEFT JOIN cooperatives contract_primer ON contract_primer.id = c.primer_id
                 LEFT JOIN demand_tickets dt ON dt.id = i.ticket_id
                 WHERE i.id = :id
                   AND c.sekunder_id = :sekunder_id
@@ -79,19 +73,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 (int) $inv['contract_sekunder_id'] !== $sekunderCoopId
                 || ($inv['contract_sekunder_type'] ?? '') !== 'SEKUNDER'
                 || ($inv['contract_sekunder_verification_status'] ?? '') !== 'VERIFIED'
-                || (int) ($inv['contract_primer_id'] ?? 0) <= 0
-                || ($inv['contract_primer_type'] ?? '') !== 'PRIMER'
-                || ($inv['contract_primer_verification_status'] ?? '') !== 'VERIFIED'
-                || (int) ($inv['contract_primer_parent_sekunder_id'] ?? 0) !== $sekunderCoopId
             ) {
-                throw new RuntimeException('Relasi Sekunder dan Primer pada kontrak tidak valid.');
+                throw new RuntimeException('Relasi Koperasi Sekunder pada kontrak tidak valid.');
             }
             if (
                 $inv['ticket_id'] !== null
                 && (
                     (int) ($inv['linked_ticket_id'] ?? 0) <= 0
-                    || (int) $inv['ticket_contract_id'] !== (int) $inv['contract_id']
-                    || (int) $inv['ticket_primer_id'] !== (int) $inv['contract_primer_id']
+                    || (int) ($inv['ticket_contract_id'] ?? 0) !== (int) $inv['contract_id']
                 )
             ) {
                 throw new RuntimeException('Ticket invoice tidak konsisten dengan kontrak kanonis.');
@@ -181,9 +170,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     da.primer_id AS allocation_primer_id,
                     dt.id AS ticket_row_id,
                     dt.contract_id AS ticket_contract_id,
-                    dt.primer_id AS ticket_primer_id,
                     c.id AS contract_id,
-                    c.primer_id AS contract_primer_id,
                     c.sekunder_id AS contract_sekunder_id
                 FROM settlement_ledgers sl
                 INNER JOIN invoices i ON i.id = sl.invoice_id
@@ -218,20 +205,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ($lg['allocation_id'] !== null && (
                         (int) ($lg['allocation_row_id'] ?? 0) <= 0
                         || (int) ($lg['allocation_ticket_id'] ?? 0) <= 0
-                        || (int) ($lg['allocation_primer_id'] ?? 0) !== (int) $lg['contract_primer_id']
                         || (int) ($lg['ticket_row_id'] ?? 0) <= 0
-                        || (int) $lg['allocation_ticket_id'] !== (int) $lg['ticket_row_id']
+                        || (int) ($lg['allocation_ticket_id'] ?? 0) !== (int) $lg['ticket_row_id']
                     ))
                     || ($lg['ticket_row_id'] !== null && (
-                        (int) $lg['ticket_contract_id'] !== (int) $lg['contract_id']
-                        || (int) $lg['ticket_primer_id'] !== (int) $lg['contract_primer_id']
+                        (int) ($lg['ticket_contract_id'] ?? 0) !== (int) $lg['contract_id']
                     ))
                     || ($lg['invoice_ticket_id'] !== null && (
                         (int) ($lg['ticket_row_id'] ?? 0) <= 0
-                        || (int) $lg['invoice_ticket_id'] !== (int) $lg['ticket_row_id']
+                        || (int) ($lg['invoice_ticket_id'] ?? 0) !== (int) $lg['ticket_row_id']
                     ))
                 ) {
-                    throw new RuntimeException('Relasi Primer pada settlement ledger tidak konsisten dengan ticket dan kontrak.');
+                    throw new RuntimeException('Relasi alokasi pada settlement ledger tidak konsisten dengan ticket dan kontrak.');
                 }
                 if (
                     in_array($lg['recipient_type'], ['SEKUNDER_FEE', 'KOPERASI_RESERVE'], true)
@@ -248,10 +233,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $lg['recipient_type'] === 'PRIMER_NET'
                     && (
                         (int) ($lg['recipient_id'] ?? 0) <= 0
-                        || (int) $lg['cooperative_id'] !== (int) $lg['contract_primer_id']
+                        || (int) ($lg['allocation_row_id'] ?? 0) <= 0
+                        || (int) $lg['cooperative_id'] !== (int) ($lg['allocation_primer_id'] ?? 0)
+                        || ($lg['recipient_coop_type'] ?? '') !== 'PRIMER'
                     )
                 ) {
-                    throw new RuntimeException('Penerima Primer pada ledger tidak sesuai dengan Primer kontrak.');
+                    throw new RuntimeException('Penerima Primer pada ledger tidak sesuai dengan Primer pada alokasi.');
                 }
                 if (
                     $lg['recipient_type'] === 'PRIMER_NET'
@@ -317,30 +304,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     sl.*,
                     coop.id AS recipient_id,
                     coop.name AS primer_name,
+                    coop.type AS recipient_coop_type,
+                    coop.verification_status AS recipient_verification_status,
                     coop.bank_account_number,
                     inv.payment_status AS invoice_payment_status,
                     inv.contract_id AS invoice_contract_id,
                     inv.ticket_id AS invoice_ticket_id,
                     c.sekunder_id AS contract_sekunder_id,
-                    c.primer_id AS contract_primer_id,
                     contract_sekunder.type AS contract_sekunder_type,
                     contract_sekunder.verification_status AS contract_sekunder_verification_status,
-                    contract_primer.type AS contract_primer_type,
-                    contract_primer.verification_status AS contract_primer_verification_status,
-                    contract_primer.parent_sekunder_id AS contract_primer_parent_sekunder_id,
                     da.id AS allocation_row_id,
                     da.ticket_id AS allocation_ticket_id,
                     da.primer_id AS allocation_primer_id,
                     dt.id AS ticket_id,
                     dt.contract_id AS ticket_contract_id,
-                    dt.primer_id AS ticket_primer_id,
                     dt.status AS ticket_status
                 FROM settlement_ledgers sl
                 INNER JOIN invoices inv ON sl.invoice_id = inv.id
                 INNER JOIN contracts c ON inv.contract_id = c.id
                 INNER JOIN cooperatives contract_sekunder ON contract_sekunder.id = c.sekunder_id
                 LEFT JOIN cooperatives coop ON sl.cooperative_id = coop.id
-                LEFT JOIN cooperatives contract_primer ON contract_primer.id = c.primer_id
                 LEFT JOIN demand_allocations da ON sl.allocation_id = da.id
                 LEFT JOIN demand_tickets dt ON dt.id = COALESCE(da.ticket_id, inv.ticket_id)
                 WHERE sl.id = :id
@@ -360,12 +343,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 (int) $ledger['contract_sekunder_id'] !== $sekunderCoopId
                 || ($ledger['contract_sekunder_type'] ?? '') !== 'SEKUNDER'
                 || ($ledger['contract_sekunder_verification_status'] ?? '') !== 'VERIFIED'
-                || (int) ($ledger['contract_primer_id'] ?? 0) <= 0
-                || ($ledger['contract_primer_type'] ?? '') !== 'PRIMER'
-                || ($ledger['contract_primer_verification_status'] ?? '') !== 'VERIFIED'
-                || (int) ($ledger['contract_primer_parent_sekunder_id'] ?? 0) !== $sekunderCoopId
-                || (int) ($ledger['recipient_id'] ?? 0) !== (int) $ledger['cooperative_id']
-                || (int) $ledger['cooperative_id'] !== (int) $ledger['contract_primer_id']
+                || (int) ($ledger['recipient_id'] ?? 0) <= 0
+                || (int) $ledger['recipient_id'] !== (int) $ledger['cooperative_id']
+                || ($ledger['recipient_coop_type'] ?? '') !== 'PRIMER'
+                || ($ledger['recipient_verification_status'] ?? '') !== 'VERIFIED'
             ) {
                 throw new RuntimeException('Penerima Primer atau relasi tenant pada settlement ledger tidak valid.');
             }
@@ -378,21 +359,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Pencairan PRIMER_NET wajib memiliki allocation, ticket, dan kontrak yang valid.');
             }
             if (
-                ($ledger['allocation_id'] !== null && (
-                    (int) ($ledger['allocation_row_id'] ?? 0) <= 0
-                    || (int) ($ledger['allocation_ticket_id'] ?? 0) <= 0
-                    || (int) ($ledger['allocation_primer_id'] ?? 0) !== (int) $ledger['contract_primer_id']
-                    || (int) ($ledger['ticket_id'] ?? 0) <= 0
-                    || (int) $ledger['allocation_ticket_id'] !== (int) $ledger['ticket_id']
-                ))
-                || ($ledger['ticket_id'] !== null && (
-                    (int) $ledger['ticket_contract_id'] !== (int) $ledger['invoice_contract_id']
-                    || (int) $ledger['ticket_primer_id'] !== (int) $ledger['contract_primer_id']
-                ))
-                || ($ledger['invoice_ticket_id'] !== null && (
-                    (int) ($ledger['ticket_id'] ?? 0) <= 0
-                    || (int) $ledger['invoice_ticket_id'] !== (int) $ledger['ticket_id']
-                ))
+                (int) ($ledger['allocation_primer_id'] ?? 0) !== (int) $ledger['cooperative_id']
+                || (int) ($ledger['allocation_ticket_id'] ?? 0) !== (int) $ledger['ticket_id']
+                || (int) ($ledger['ticket_contract_id'] ?? 0) !== (int) $ledger['invoice_contract_id']
+                || ($ledger['invoice_ticket_id'] !== null && (int) ($ledger['invoice_ticket_id'] ?? 0) !== (int) $ledger['ticket_id'])
             ) {
                 throw new RuntimeException('Relasi allocation, ticket, invoice, dan kontrak pada ledger tidak konsisten.');
             }
@@ -427,7 +397,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':ref' => $transferRef,
                 ':id' => $ledgerId,
                 ':invoice_id' => (int) $ledger['invoice_id'],
-                ':primer_id' => (int) $ledger['contract_primer_id'],
+                ':primer_id' => (int) $ledger['allocation_primer_id'],
                 ':sekunder_id' => $sekunderCoopId,
                 ':previous_status' => $ledger['disbursement_status'],
             ]);
@@ -450,9 +420,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         inv.ticket_id AS invoice_ticket_id,
                         dt.id AS ticket_id,
                         dt.contract_id AS ticket_contract_id,
-                        dt.primer_id AS ticket_primer_id,
-                        c.id AS contract_id,
-                        c.primer_id AS contract_primer_id
+                        c.id AS contract_id
                     FROM settlement_ledgers sl
                     INNER JOIN invoices inv ON inv.id = sl.invoice_id
                     INNER JOIN contracts c ON c.id = inv.contract_id
@@ -474,15 +442,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 foreach ($ticketLedgers as $ticketLedger) {
                     if (
                         (int) $ticketLedger['ticket_contract_id'] !== (int) $ticketLedger['contract_id']
-                        || (int) $ticketLedger['ticket_primer_id'] !== (int) $ticketLedger['contract_primer_id']
-                        || (int) $ticketLedger['cooperative_id'] !== (int) $ticketLedger['contract_primer_id']
                         || ($ticketLedger['invoice_ticket_id'] !== null
                             && (int) $ticketLedger['invoice_ticket_id'] !== (int) $ticketLedger['ticket_id'])
-                        || ($ticketLedger['allocation_id'] !== null && (
-                            (int) ($ticketLedger['allocation_row_id'] ?? 0) <= 0
-                            || (int) $ticketLedger['allocation_ticket_id'] !== (int) $ticketLedger['ticket_id']
-                            || (int) $ticketLedger['allocation_primer_id'] !== (int) $ticketLedger['ticket_primer_id']
-                        ))
+                        || $ticketLedger['allocation_id'] === null
+                        || (int) ($ticketLedger['allocation_row_id'] ?? 0) <= 0
+                        || (int) $ticketLedger['allocation_ticket_id'] !== (int) $ticketLedger['ticket_id']
+                        || (int) $ticketLedger['cooperative_id'] !== (int) $ticketLedger['allocation_primer_id']
                     ) {
                         throw new RuntimeException('Relasi Primer pada settlement ticket tidak konsisten.');
                     }
@@ -530,7 +495,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
 
             $db->commit();
-            $flashSuccess = 'Pencairan dana sebesar ' . formatRupiah($ledger['net_amount']) . ' ke ' . $ledger['primer_name'] . ' berhasil dicatat.';
+            $flashSuccess = 'Pencairan dana sebesar ' . formatRupiah((float) $ledger['net_amount']) . ' ke ' . $ledger['primer_name'] . ' berhasil dicatat.';
         }
     } catch (Throwable $e) {
         if ($db->inTransaction()) {
@@ -545,26 +510,20 @@ $invoicesStmt = $db->prepare("
         i.*,
         c.contract_number,
         b.company_name AS buyer_name,
-        dt.ticket_code,
-        c.primer_id AS contract_primer_id
+        dt.ticket_code
     FROM invoices i
     INNER JOIN contracts c ON i.contract_id = c.id
     INNER JOIN buyers b ON c.buyer_id = b.id
     INNER JOIN cooperatives contract_sekunder ON contract_sekunder.id = c.sekunder_id
-    INNER JOIN cooperatives contract_primer ON contract_primer.id = c.primer_id
     LEFT JOIN demand_tickets dt ON i.ticket_id = dt.id
     WHERE c.sekunder_id = :sekunder_id
       AND contract_sekunder.type = 'SEKUNDER'
       AND contract_sekunder.verification_status = 'VERIFIED'
-      AND contract_primer.type = 'PRIMER'
-      AND contract_primer.verification_status = 'VERIFIED'
-      AND contract_primer.parent_sekunder_id = c.sekunder_id
       AND (
           i.ticket_id IS NULL
           OR (
               dt.id IS NOT NULL
               AND dt.contract_id = c.id
-              AND dt.primer_id = c.primer_id
           )
       )
     ORDER BY FIELD(i.payment_status, 'OVERDUE', 'UNPAID', 'PARTIAL', 'PAID_VERIFIED'), i.created_at DESC
@@ -586,31 +545,24 @@ $ledgersStmt = $db->prepare("
         inv.payment_status AS invoice_payment_status,
         inv.ticket_id AS invoice_ticket_id,
         c.id AS contract_id,
-        c.primer_id AS contract_primer_id,
         dt.id AS linked_ticket_id,
-        dt.contract_id AS ticket_contract_id,
-        dt.primer_id AS ticket_primer_id
+        dt.contract_id AS ticket_contract_id
     FROM settlement_ledgers sl
     INNER JOIN cooperatives coop ON sl.cooperative_id = coop.id
     INNER JOIN invoices inv ON sl.invoice_id = inv.id
     INNER JOIN contracts c ON c.id = inv.contract_id
     INNER JOIN cooperatives contract_sekunder ON contract_sekunder.id = c.sekunder_id
-    INNER JOIN cooperatives contract_primer ON contract_primer.id = c.primer_id
     LEFT JOIN demand_allocations da ON sl.allocation_id = da.id
     LEFT JOIN demand_tickets dt ON dt.id = COALESCE(da.ticket_id, inv.ticket_id)
     WHERE c.sekunder_id = :sekunder_id
       AND contract_sekunder.type = 'SEKUNDER'
       AND contract_sekunder.verification_status = 'VERIFIED'
-      AND contract_primer.type = 'PRIMER'
-      AND contract_primer.verification_status = 'VERIFIED'
-      AND contract_primer.parent_sekunder_id = c.sekunder_id
       AND (
           inv.ticket_id IS NULL
           OR (
               dt.id IS NOT NULL
               AND dt.id = inv.ticket_id
               AND dt.contract_id = c.id
-              AND dt.primer_id = c.primer_id
           )
       )
       AND (
@@ -619,12 +571,17 @@ $ledgersStmt = $db->prepare("
               da.id IS NOT NULL
               AND dt.id IS NOT NULL
               AND da.ticket_id = dt.id
-              AND da.primer_id = dt.primer_id
               AND dt.contract_id = c.id
-              AND dt.primer_id = c.primer_id
           )
       )
-      AND (sl.recipient_type <> 'PRIMER_NET' OR sl.cooperative_id = c.primer_id)
+      AND (
+          sl.recipient_type <> 'PRIMER_NET'
+          OR (
+              da.id IS NOT NULL
+              AND sl.cooperative_id = da.primer_id
+              AND coop.type = 'PRIMER'
+          )
+      )
     ORDER BY FIELD(sl.disbursement_status, 'PENDING_TRANSFER', 'PENDING_BANK_DATA', 'TRANSFERRED', 'ALLOCATED'), sl.created_at DESC
 ");
 $ledgersStmt->execute([':sekunder_id' => $sekunderCoopId]);
@@ -686,394 +643,65 @@ require_once dirname(__DIR__) . '/includes/header.php';
     --kp-text-muted: #6f8075;
   }
 
-  /* Sinkronisasi Shell & Sidebar Dark Green + Clean White */
-  body {
-    background-color: var(--kp-canvas);
-    color: var(--kp-text-main);
-  }
-
-  .sidebar {
-    background: linear-gradient(180deg, var(--kp-forest-900) 0%, var(--kp-forest-950) 100%);
-    border-right: 1px solid rgba(255, 255, 255, 0.08);
-    color: #f4f7f4;
-  }
-
-  .sidebar-brand {
-    background: rgba(255, 255, 255, 0.02);
-    border-bottom-color: rgba(255, 255, 255, 0.08);
-  }
-
-  .brand-mark {
-    background: linear-gradient(135deg, var(--kp-lime) 0%, #7cb832 100%);
-    color: var(--kp-forest-950);
-    box-shadow: 0 4px 12px rgba(184, 220, 114, 0.25);
-  }
-
+  body { background-color: var(--kp-canvas); color: var(--kp-text-main); }
+  .sidebar { background: linear-gradient(180deg, var(--kp-forest-900) 0%, var(--kp-forest-950) 100%); border-right: 1px solid rgba(255, 255, 255, 0.08); color: #f4f7f4; }
+  .sidebar-brand { background: rgba(255, 255, 255, 0.02); border-bottom-color: rgba(255, 255, 255, 0.08); }
+  .brand-mark { background: linear-gradient(135deg, var(--kp-lime) 0%, #7cb832 100%); color: var(--kp-forest-950); box-shadow: 0 4px 12px rgba(184, 220, 114, 0.25); }
   .brand-title { color: #ffffff; }
   .brand-sub { color: #96ab9d; }
-
-  .sidebar-role-box {
-    background: rgba(184, 220, 114, 0.09);
-    border-color: rgba(184, 220, 114, 0.24);
-  }
-
-  .sidebar-role-tag {
-    background: var(--kp-lime);
-    color: var(--kp-forest-950);
-  }
-
+  .sidebar-role-box { background: rgba(184, 220, 114, 0.09); border-color: rgba(184, 220, 114, 0.24); }
+  .sidebar-role-tag { background: var(--kp-lime); color: var(--kp-forest-950); }
   .sidebar-entity-name { color: #f3f7f4; }
   .nav-section-label { color: #7d9485; }
-
-  .nav-link {
-    color: #c5d4c9;
-    border-left: 3px solid transparent;
-  }
-
-  .nav-link:hover {
-    background: rgba(255, 255, 255, 0.07);
-    color: #ffffff;
-  }
-
-  .nav-link.active {
-    background: var(--kp-lime-soft);
-    color: var(--kp-lime);
-    border-left-color: var(--kp-lime);
-    box-shadow: none;
-  }
-
-  .sidebar-footer {
-    background: rgba(0, 0, 0, 0.18);
-    border-top-color: rgba(255, 255, 255, 0.08);
-  }
-
-  .sidebar-footer .btn,
-  .sidebar-footer a {
-    background: rgba(255, 255, 255, 0.07);
-    border-color: rgba(255, 255, 255, 0.16);
-    color: #ffffff;
-  }
-
-  .sidebar-footer .btn:hover,
-  .sidebar-footer a:hover {
-    background: rgba(220, 38, 38, 0.22);
-    border-color: rgba(248, 113, 113, 0.45);
-    color: #fecaca;
-  }
-
-  .topbar {
-    background: rgba(255, 255, 255, 0.96);
-    border-bottom-color: var(--kp-border);
-  }
-
-  .page-heading {
-    color: var(--kp-forest-900);
-    font-weight: 800;
-  }
-
-  .user-pill {
-    background: #f1f5f2;
-    border-color: var(--kp-border);
-    color: var(--kp-forest-900);
-    white-space: nowrap;
-  }
-
-  /* Tombol & Badge Anti-Potong */
-  .btn-primary {
-    background: var(--kp-forest-800);
-    border-color: var(--kp-forest-800);
-    color: #ffffff;
-    font-weight: 700;
-    border-radius: 10px;
-    white-space: nowrap;
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    background: var(--kp-forest-900);
-  }
-
-  .btn-secondary {
-    background: #ffffff;
-    border-color: var(--kp-border-strong);
-    color: var(--kp-forest-900);
-    font-weight: 700;
-    border-radius: 10px;
-    white-space: nowrap;
-  }
-
-  .btn-secondary:hover:not(:disabled) {
-    background: #ecf4ee;
-    border-color: var(--kp-forest-800);
-  }
-
-  .badge {
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  /* KPI Strip */
-  .fin-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 1rem;
-    margin-bottom: 1.3rem;
-  }
-
-  .fin-kpi-card {
-    background: var(--kp-surface);
-    border: 1px solid var(--kp-border);
-    border-radius: 14px;
-    padding: 1.05rem 1.2rem;
-    box-shadow: 0 3px 12px rgba(15, 29, 20, 0.035);
-    position: relative;
-    overflow: hidden;
-  }
-
-  .fin-kpi-card::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 3px;
-    background: var(--kp-forest-800);
-  }
-
-  .fin-kpi-card.accent::after {
-    background: var(--kp-lime);
-  }
-
-  .fin-kpi-label {
-    font-size: 0.74rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--kp-text-muted);
-    margin-bottom: 0.35rem;
-  }
-
-  .fin-kpi-val {
-    font-size: 1.24rem;
-    font-weight: 800;
-    color: var(--kp-forest-900);
-    line-height: 1.25;
-  }
-
-  .fin-kpi-sub {
-    font-size: 0.77rem;
-    color: var(--kp-text-sub);
-    margin-top: 0.25rem;
-  }
-
-  /* Card & Toolbar */
-  .card {
-    background: var(--kp-surface);
-    border: 1px solid var(--kp-border);
-    border-radius: 16px;
-    padding: 1.35rem 1.45rem;
-    margin-bottom: 1.35rem;
-    box-shadow: 0 4px 14px rgba(15, 29, 20, 0.04);
-  }
-
-  .card-title {
-    color: var(--kp-forest-900);
-    font-weight: 800;
-  }
-
-  .fin-toolbar-right {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    flex-wrap: wrap;
-  }
-
-  .fin-search-input,
-  .fin-status-select {
-    height: 38px;
-    padding: 0 0.85rem;
-    border: 1px solid var(--kp-border-strong);
-    border-radius: 10px;
-    font-family: inherit;
-    font-size: 0.83rem;
-    background: var(--kp-subtle);
-    color: var(--kp-text-main);
-  }
-
-  .fin-search-input {
-    min-width: 245px;
-  }
-
-  .fin-search-input:focus,
-  .fin-status-select:focus {
-    outline: none;
-    background: #ffffff;
-    border-color: var(--kp-forest-800);
-    box-shadow: 0 0 0 3px rgba(22, 43, 30, 0.1);
-  }
-
-  /* Tabel Anti-Potong */
-  .table-wrap {
-    border: 1px solid var(--kp-border);
-    border-radius: 12px;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .table-wrap thead {
-    background: #f7faf8;
-  }
-
-  .table-wrap th {
-    color: var(--kp-forest-800);
-    font-weight: 800;
-    font-size: 0.72rem;
-    letter-spacing: 0.05em;
-    white-space: nowrap;
-    padding: 0.85rem 1rem;
-  }
-
-  .table-wrap td {
-    padding: 0.9rem 1rem;
-    vertical-align: top;
-    line-height: 1.48;
-  }
-
-  .doc-code-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.2rem 0.62rem;
-    border-radius: 999px;
-    background: var(--kp-forest-800);
-    color: var(--kp-lime);
-    font-size: 0.72rem;
-    font-weight: 800;
-    letter-spacing: 0.04em;
-    white-space: nowrap;
-    margin-bottom: 0.28rem;
-  }
-
-  .col-nowrap {
-    white-space: nowrap;
-  }
-
-  .col-entity {
-    min-width: 205px;
-  }
-
-  .col-bank {
-    min-width: 225px;
-  }
-
-  .bank-pill {
-    font-size: 0.81rem;
-    color: var(--kp-text-sub);
-    line-height: 1.5;
-  }
-
-  .proof-link-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    padding: 0.2rem 0.6rem;
-    border-radius: 8px;
-    background: #eef5f0;
-    border: 1px solid #c9ddcf;
-    color: var(--kp-forest-800);
-    font-size: 0.75rem;
-    font-weight: 700;
-    text-decoration: none;
-    white-space: nowrap;
-  }
-
-  .proof-link-pill:hover {
-    background: var(--kp-forest-800);
-    color: #ffffff;
-    border-color: var(--kp-forest-800);
-  }
-
-  /* Box Info Modal */
-  .modal-summary-box {
-    background: #f2f8f4;
-    border: 1px solid #cde2d3;
-    border-radius: 12px;
-    padding: 0.85rem 1rem;
-    margin-bottom: 1rem;
-    font-size: 0.83rem;
-    line-height: 1.55;
-    color: var(--kp-forest-900);
-  }
-
-  /* Pagination Bar (1, 2, 3, dst.) */
-  .kp-pagination-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.85rem;
-    flex-wrap: wrap;
-    padding: 0.78rem 1rem;
-    background: #f8faf8;
-    border-top: 1px solid var(--kp-border);
-  }
-
-  .kp-pagination-info {
-    font-size: 0.79rem;
-    color: var(--kp-text-muted);
-    font-weight: 500;
-  }
-
-  .kp-pagination-info strong {
-    color: var(--kp-forest-900);
-  }
-
-  .kp-pagination-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    flex-wrap: wrap;
-  }
-
-  .kp-page-btn {
-    min-width: 33px;
-    height: 33px;
-    padding: 0 0.65rem;
-    border-radius: 999px;
-    border: 1px solid var(--kp-border-strong);
-    background: #ffffff;
-    color: var(--kp-text-main);
-    font-family: inherit;
-    font-size: 0.79rem;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: all 0.16s ease;
-  }
-
-  .kp-page-btn:hover:not(:disabled) {
-    border-color: var(--kp-forest-800);
-    background: #ecf4ee;
-    color: var(--kp-forest-900);
-  }
-
-  .kp-page-btn.active {
-    background: var(--kp-forest-800);
-    color: #ffffff;
-    border-color: var(--kp-forest-800);
-    box-shadow: 0 3px 8px rgba(15, 29, 20, 0.18);
-  }
-
-  .kp-page-btn:disabled {
-    opacity: 0.38;
-    cursor: not-allowed;
-  }
-
+  .nav-link { color: #c5d4c9; border-left: 3px solid transparent; }
+  .nav-link:hover { background: rgba(255, 255, 255, 0.07); color: #ffffff; }
+  .nav-link.active { background: var(--kp-lime-soft); color: var(--kp-lime); border-left-color: var(--kp-lime); box-shadow: none; }
+  .sidebar-footer { background: rgba(0, 0, 0, 0.18); border-top-color: rgba(255, 255, 255, 0.08); }
+  .sidebar-footer .btn, .sidebar-footer a { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.16); color: #ffffff; }
+  .sidebar-footer .btn:hover, .sidebar-footer a:hover { background: rgba(220, 38, 38, 0.22); border-color: rgba(248, 113, 113, 0.45); color: #fecaca; }
+  .topbar { background: rgba(255, 255, 255, 0.96); border-bottom-color: var(--kp-border); }
+  .page-heading { color: var(--kp-forest-900); font-weight: 800; }
+  .user-pill { background: #f1f5f2; border-color: var(--kp-border); color: var(--kp-forest-900); white-space: nowrap; }
+  .btn-primary { background: var(--kp-forest-800); border-color: var(--kp-forest-800); color: #ffffff; font-weight: 700; border-radius: 10px; white-space: nowrap; }
+  .btn-primary:hover:not(:disabled) { background: var(--kp-forest-900); }
+  .btn-secondary { background: #ffffff; border-color: var(--kp-border-strong); color: var(--kp-forest-900); font-weight: 700; border-radius: 10px; white-space: nowrap; }
+  .btn-secondary:hover:not(:disabled) { background: #ecf4ee; border-color: var(--kp-forest-800); }
+  .badge { white-space: nowrap; flex-shrink: 0; }
+  .fin-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1.3rem; }
+  .fin-kpi-card { background: var(--kp-surface); border: 1px solid var(--kp-border); border-radius: 14px; padding: 1.05rem 1.2rem; box-shadow: 0 3px 12px rgba(15, 29, 20, 0.035); position: relative; overflow: hidden; }
+  .fin-kpi-card::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--kp-forest-800); }
+  .fin-kpi-card.accent::after { background: var(--kp-lime); }
+  .fin-kpi-label { font-size: 0.74rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--kp-text-muted); margin-bottom: 0.35rem; }
+  .fin-kpi-val { font-size: 1.24rem; font-weight: 800; color: var(--kp-forest-900); line-height: 1.25; }
+  .fin-kpi-sub { font-size: 0.77rem; color: var(--kp-text-sub); margin-top: 0.25rem; }
+  .card { background: var(--kp-surface); border: 1px solid var(--kp-border); border-radius: 16px; padding: 1.35rem 1.45rem; margin-bottom: 1.35rem; box-shadow: 0 4px 14px rgba(15, 29, 20, 0.04); }
+  .card-title { color: var(--kp-forest-900); font-weight: 800; }
+  .fin-toolbar-right { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+  .fin-search-input, .fin-status-select { height: 38px; padding: 0 0.85rem; border: 1px solid var(--kp-border-strong); border-radius: 10px; font-family: inherit; font-size: 0.83rem; background: var(--kp-subtle); color: var(--kp-text-main); }
+  .fin-search-input { min-width: 245px; }
+  .fin-search-input:focus, .fin-status-select:focus { outline: none; background: #ffffff; border-color: var(--kp-forest-800); box-shadow: 0 0 0 3px rgba(22, 43, 30, 0.1); }
+  .table-wrap { border: 1px solid var(--kp-border); border-radius: 12px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .table-wrap thead { background: #f7faf8; }
+  .table-wrap th { color: var(--kp-forest-800); font-weight: 800; font-size: 0.72rem; letter-spacing: 0.05em; white-space: nowrap; padding: 0.85rem 1rem; }
+  .table-wrap td { padding: 0.9rem 1rem; vertical-align: top; line-height: 1.48; }
+  .doc-code-pill { display: inline-flex; align-items: center; padding: 0.2rem 0.62rem; border-radius: 999px; background: var(--kp-forest-800); color: var(--kp-lime); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.04em; white-space: nowrap; margin-bottom: 0.28rem; }
+  .col-nowrap { white-space: nowrap; }
+  .col-entity { min-width: 205px; }
+  .col-bank { min-width: 225px; }
+  .bank-pill { font-size: 0.81rem; color: var(--kp-text-sub); line-height: 1.5; }
+  .proof-link-pill { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.2rem 0.6rem; border-radius: 8px; background: #eef5f0; border: 1px solid #c9ddcf; color: var(--kp-forest-800); font-size: 0.75rem; font-weight: 700; text-decoration: none; white-space: nowrap; }
+  .proof-link-pill:hover { background: var(--kp-forest-800); color: #ffffff; border-color: var(--kp-forest-800); }
+  .modal-summary-box { background: #f2f8f4; border: 1px solid #cde2d3; border-radius: 12px; padding: 0.85rem 1rem; margin-bottom: 1rem; font-size: 0.83rem; line-height: 1.55; color: var(--kp-forest-900); }
+  .kp-pagination-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.85rem; flex-wrap: wrap; padding: 0.78rem 1rem; background: #f8faf8; border-top: 1px solid var(--kp-border); }
+  .kp-pagination-info { font-size: 0.79rem; color: var(--kp-text-muted); font-weight: 500; }
+  .kp-pagination-info strong { color: var(--kp-forest-900); }
+  .kp-pagination-controls { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+  .kp-page-btn { min-width: 33px; height: 33px; padding: 0 0.65rem; border-radius: 999px; border: 1px solid var(--kp-border-strong); background: #ffffff; color: var(--kp-text-main); font-family: inherit; font-size: 0.79rem; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.16s ease; }
+  .kp-page-btn:hover:not(:disabled) { border-color: var(--kp-forest-800); background: #ecf4ee; color: var(--kp-forest-900); }
+  .kp-page-btn.active { background: var(--kp-forest-800); color: #ffffff; border-color: var(--kp-forest-800); box-shadow: 0 3px 8px rgba(15, 29, 20, 0.18); }
+  .kp-page-btn:disabled { opacity: 0.38; cursor: not-allowed; }
   @media (max-width: 640px) {
-    .fin-toolbar-right,
-    .fin-search-input,
-    .fin-status-select {
-      width: 100%;
-    }
+    .fin-toolbar-right, .fin-search-input, .fin-status-select { width: 100%; }
   }
 </style>
 
@@ -1160,7 +788,7 @@ require_once dirname(__DIR__) . '/includes/header.php';
                   'invoice_number' => (string) ($inv['invoice_number'] ?? ''),
                   'invoice_type'   => (string) ($inv['invoice_type'] ?? ''),
                   'buyer_name'     => (string) ($inv['buyer_name'] ?? ''),
-                  'amount'         => formatRupiah($inv['gross_amount']),
+                  'amount'         => formatRupiah((float) $inv['gross_amount']),
               ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
             ?>
             <tr data-search="<?= e($invSearch) ?>" data-status="<?= e((string) ($inv['payment_status'] ?? '')) ?>">
@@ -1176,7 +804,7 @@ require_once dirname(__DIR__) . '/includes/header.php';
                 </small>
               </td>
               <td class="col-nowrap">
-                <strong style="color: var(--kp-forest-900); font-size: 0.9rem;"><?= formatRupiah($inv['gross_amount']) ?></strong>
+                <strong style="color: var(--kp-forest-900); font-size: 0.9rem;"><?= formatRupiah((float) $inv['gross_amount']) ?></strong>
               </td>
               <td class="col-nowrap">
                 <strong style="color: var(--kp-text-sub);"><?= e((string) ($inv['due_date'] ?? '-')) ?></strong>
@@ -1308,7 +936,7 @@ require_once dirname(__DIR__) . '/includes/header.php';
                   'ledger_code' => (string) ($lg['ledger_code'] ?? '-'),
                   'primer_name' => (string) ($lg['primer_name'] ?? '-'),
                   'bank_info'   => $bankSummary,
-                  'amount'      => formatRupiah($lg['net_amount']),
+                  'amount'      => formatRupiah((float) $lg['net_amount']),
               ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
             ?>
             <tr data-search="<?= e($ldgSearch) ?>" data-status="<?= e($filterState) ?>">
@@ -1337,7 +965,7 @@ require_once dirname(__DIR__) . '/includes/header.php';
                 Lot: <strong><?= e((string) ($lg['allocation_lot_code'] ?? '-')) ?></strong>
               </td>
               <td class="col-nowrap">
-                <strong style="color: var(--kp-forest-800); font-size: 0.9rem;"><?= formatRupiah($lg['net_amount']) ?></strong>
+                <strong style="color: var(--kp-forest-800); font-size: 0.9rem;"><?= formatRupiah((float) $lg['net_amount']) ?></strong>
               </td>
               <td class="col-nowrap">
                 <?php if ($isSekunderInternal && $lg['disbursement_status'] === 'ALLOCATED'): ?>
@@ -1388,7 +1016,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
   </div>
 </div>
 
-<!-- Modal Konfirmasi Invoice Buyer Lunas -->
 <div id="modalVerifyInv" class="modal-backdrop">
   <div class="modal-box">
     <div class="modal-header">
@@ -1414,7 +1041,6 @@ require_once dirname(__DIR__) . '/includes/header.php';
   </div>
 </div>
 
-<!-- Modal Catat Pencairan ke Rekening Primer -->
 <div id="modalDisburse" class="modal-backdrop">
   <div class="modal-box">
     <div class="modal-header">
