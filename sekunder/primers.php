@@ -17,7 +17,7 @@ $sekunderStmt = $db->prepare("
     LIMIT 1
 ");
 $sekunderStmt->execute([':id' => $sekunderCoopId]);
-if (!$sekunderStmt->fetchColumn()) {
+if ($sekunderCoopId <= 0 || !$sekunderStmt->fetchColumn()) {
     http_response_code(403);
     exit('403 Forbidden - Identitas Koperasi Sekunder tidak valid.');
 }
@@ -53,17 +53,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 FROM cooperatives
                 WHERE id = :id
                   AND type = 'PRIMER'
-                  AND parent_sekunder_id = :sid
                 LIMIT 1
                 FOR UPDATE
             ");
             $oldStmt->execute([
                 ':id' => $primerId,
-                ':sid' => $sekunderCoopId,
             ]);
             $oldPrimer = $oldStmt->fetch();
             if (!$oldPrimer) {
-                throw new RuntimeException('Data Koperasi Primer tidak ditemukan atau bukan milik Koperasi Sekunder Anda.');
+                throw new RuntimeException('Data Koperasi Primer tidak ditemukan.');
             }
 
             $upd = $db->prepare("
@@ -73,8 +71,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     bank_account_number = :bank_no,
                     bank_account_holder = :bank_holder,
                     verified_at = IF(:status_chk = 'VERIFIED' AND verified_at IS NULL, NOW(), verified_at)
-                WHERE id = :id AND type = 'PRIMER'
-                  AND parent_sekunder_id = :sid
+                WHERE id = :id
+                  AND type = 'PRIMER'
             ");
             $upd->execute([
                 ':status'      => $newStatus,
@@ -83,7 +81,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':bank_holder' => $bankAccHolder !== '' ? $bankAccHolder : null,
                 ':status_chk'  => $newStatus,
                 ':id'          => $primerId,
-                ':sid'         => $sekunderCoopId,
             ]);
 
             // Jika rekening kliring baru dilengkapi, ubah status settlement PENDING_BANK_DATA menjadi PENDING_TRANSFER
@@ -141,11 +138,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $insCoop = $db->prepare("
                 INSERT INTO cooperatives (
                     coop_code, name, type, member_count, legal_doc_number, nib,
-                    district, regency, address, contact_phones, email, parent_sekunder_id,
+                    district, regency, address, contact_phones, email,
                     verification_status, verified_at
                 ) VALUES (
                     :code, :name, 'PRIMER', :members, :legal, :nib,
-                    :district, 'Kabupaten Garut', :address, :phones, :email, :sid, 'VERIFIED', NOW()
+                    :district, 'Kabupaten Garut', :address, :phones, :email, 'VERIFIED', NOW()
                 )
             ");
             $insCoop->execute([
@@ -158,7 +155,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':address'  => $address,
                 ':phones'   => $phones,
                 ':email'    => $email,
-                ':sid'      => $sekunderCoopId,
             ]);
             $newCoopId = (int) $db->lastInsertId();
 
@@ -201,10 +197,9 @@ $primerStmt = $db->prepare("
     SELECT *
     FROM cooperatives
     WHERE type = 'PRIMER'
-      AND parent_sekunder_id = :sid
     ORDER BY id ASC
 ");
-$primerStmt->execute([':sid' => $sekunderCoopId]);
+$primerStmt->execute();
 $primers = $primerStmt->fetchAll();
 
 $capStmt = $db->prepare("
@@ -217,11 +212,10 @@ $capStmt = $db->prepare("
     INNER JOIN products_catalog pc ON ppc.product_id = pc.id
     INNER JOIN cooperatives primer ON primer.id = ppc.primer_id
        AND primer.type = 'PRIMER'
-       AND primer.parent_sekunder_id = :sid
     WHERE ppc.is_active = 1
     ORDER BY ppc.primer_id ASC, pc.category_type ASC
 ");
-$capStmt->execute([':sid' => $sekunderCoopId]);
+$capStmt->execute();
 $capabilitiesByPrimer = [];
 foreach ($capStmt->fetchAll() as $cap) {
     $capabilitiesByPrimer[(int) $cap['primer_id']][] = $cap;
@@ -733,9 +727,9 @@ require_once dirname(__DIR__) . '/includes/header.php';
                   Izin/Sertifikasi: <?= e($c['permits_certifications'] ?? '-') ?> | Daluwarsa: <?= e($c['shelf_life_info'] ?? '-') ?><br>
                   Harga Dasar:
                   <?php if ((float) $c['base_price_min'] === (float) $c['base_price_max']): ?>
-                    <strong style="color: var(--kp-forest-900);"><?= formatRupiah($c['base_price_min']) ?> / <?= e($c['unit']) ?></strong>
+                    <strong style="color: var(--kp-forest-900);"><?= formatRupiah((float) $c['base_price_min']) ?> / <?= e($c['unit']) ?></strong>
                   <?php else: ?>
-                    <strong style="color: var(--kp-forest-900);"><?= formatRupiah($c['base_price_min']) ?> &ndash; <?= formatRupiah($c['base_price_max']) ?> / <?= e($c['unit']) ?></strong>
+                    <strong style="color: var(--kp-forest-900);"><?= formatRupiah((float) $c['base_price_min']) ?> &ndash; <?= formatRupiah((float) $c['base_price_max']) ?> / <?= e($c['unit']) ?></strong>
                   <?php endif; ?>
                   <span style="color: var(--kp-text-muted);">(<?= e($c['pricing_mode']) ?>)</span>
                 </div>

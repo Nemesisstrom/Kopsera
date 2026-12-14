@@ -14,12 +14,14 @@ if (!$isCli) {
 
 $db = getDB();
 $deadlineHours = defined('H2_DEADLINE_HOURS') ? (int) H2_DEADLINE_HOURS : 48;
+$penaltyPoints = defined('H2_DEFAULT_PENALTY_POINTS') ? (float) H2_DEFAULT_PENALTY_POINTS : 15.0;
+$systemActorId = defined('SEKUNDER_COOP_ID') ? (int) SEKUNDER_COOP_ID : 1;
 $processed = [];
 
 try {
     $db->beginTransaction();
     $stmt = $db->prepare("
-        SELECT da.*, dt.ticket_code, dt.delivery_date, dt.ticket_code,
+        SELECT da.*, dt.ticket_code, dt.delivery_date,
                dt.total_qty, dt.remaining_qty, coop.reliability_score
         FROM demand_allocations da
         INNER JOIN demand_tickets dt ON da.ticket_id = dt.id
@@ -35,6 +37,7 @@ try {
     foreach ($rows as $row) {
         $allocId = (int) $row['id'];
         $qty = (float) $row['committed_qty'];
+
         $db->prepare("
             UPDATE demand_allocations
             SET status = 'DEFAULTED', h2_checkin_status = 'DEFAULTED'
@@ -51,6 +54,7 @@ try {
         $ticket = $ticketStmt->fetch();
         $remaining = round((float) $ticket['remaining_qty'] + $qty, 2);
         $status = $remaining >= (float) $ticket['total_qty'] ? 'OPEN' : 'PARTIALLY_ALLOCATED';
+
         $db->prepare("
             UPDATE demand_tickets SET remaining_qty = :qty, status = :status WHERE id = :tid
         ")->execute([
@@ -59,25 +63,49 @@ try {
             ':tid' => (int) $row['ticket_id'],
         ]);
 
-        $db->prepare("
-            UPDATE primer_inventory_batches
-            SET available_qty = available_qty + :qty,
-                reserved_qty = GREATEST(0, reserved_qty - :reserved)
-            WHERE id = :bid
-        ")->execute([
-            ':qty' => $qty,
-            ':reserved' => $qty,
-            ':bid' => (int) $row['batch_id'],
-        ]);
+        if (!empty($row['batch_id'])) {
+            $db->prepare("
+                UPDATE primer_inventory_batches
+                SET available_qty = available_qty + :qty,
+                    reserved_qty = GREATEST(0, reserved_qty - :reserved),
+                    status = CASE
+                        WHEN status = 'EXPIRED' OR (expiry_date IS NOT NULL AND expiry_date < CURDATE()) THEN 'EXPIRED'
+                        WHEN (available_qty + :avail_check) > 0 THEN 'AVAILABLE'
+                        ELSE status
+                    END
+                WHERE id = :bid
+            ")->execute([
+                ':qty' => $qty,
+                ':reserved' => $qty,
+                ':avail_check' => $qty,
+                ':bid' => (int) $row['batch_id'],
+            ]);
+        }
 
         $db->prepare("
             UPDATE cooperatives
             SET reliability_score = GREATEST(0, reliability_score - :penalty)
             WHERE id = :pid
         ")->execute([
-            ':penalty' => 15.0,
+            ':penalty' => $penaltyPoints,
             ':pid' => (int) $row['primer_id'],
         ]);
+
+        writeAuditLog(
+            $db,
+            $systemActorId,
+            'demand_allocations',
+            $allocId,
+            'H2_CHECKIN_AUTO_DEFAULTED',
+            ['status' => $row['status'], 'h2_checkin_status' => $row['h2_checkin_status']],
+            [
+                'status' => 'DEFAULTED',
+                'h2_checkin_status' => 'DEFAULTED',
+                'restored_qty' => $qty,
+                'penalty_points' => $penaltyPoints,
+            ],
+            "Otomasi Cron H-2: Melewati batas {$deadlineHours} jam sebelum jadwal kirim ({$row['delivery_date']}); kuota dikembalikan dan penalti {$penaltyPoints} poin diterapkan."
+        );
 
         $processed[] = $row['allocation_lot_code'];
     }
